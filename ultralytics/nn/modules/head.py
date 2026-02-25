@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import math
+from typing import List
 
 import torch
 import torch.nn as nn
@@ -140,9 +141,17 @@ class Detect(nn.Module):
         if box_head is None or cls_head is None:  # for fused inference
             return dict()
         bs = x[0].shape[0]  # batch size
-        boxes = torch.cat([box_head[i](x[i]).view(bs, 4 * self.reg_max, -1) for i in range(self.nl)], dim=-1)
-        scores = torch.cat([cls_head[i](x[i]).view(bs, self.nc, -1) for i in range(self.nl)], dim=-1)
-        return dict(boxes=boxes, scores=scores, feats=x)
+        if self.export:
+            y = []
+            for i in range(self.nl):
+                b = box_head[i](x[i])
+                c = cls_head[i](x[i])
+                y.append(torch.cat([b.flatten(2), c.flatten(2)], dim=1))
+            return y
+        else:
+            boxes = torch.cat([box_head[i](x[i]).view(bs, 4 * self.reg_max, -1) for i in range(self.nl)], dim=-1)
+            scores = torch.cat([cls_head[i](x[i]).view(bs, self.nc, -1) for i in range(self.nl)], dim=-1)
+            return dict(boxes=boxes, scores=scores, feats=x)
 
     def forward(
         self, x: list[torch.Tensor]
@@ -153,6 +162,12 @@ class Detect(nn.Module):
             x_detach = [xi.detach() for xi in x]
             one2one = self.forward_head(x_detach, **self.one2one)
             preds = {"one2many": preds, "one2one": one2one}
+            if self.export:
+                '''
+                    y 的 shape 是 (batch_size, num_anchors, 4 + nc)，按照 x, y, w, h, class_probs 的顺序。
+                    x, y, w, h 是解码后的边界框坐标，class_probs 是类别概率。
+                '''
+                return one2one
         if self.training:
             return preds
         y = self._inference(preds["one2one"] if self.end2end else preds)
